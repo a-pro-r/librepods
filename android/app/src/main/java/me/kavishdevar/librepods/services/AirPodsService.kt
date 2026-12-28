@@ -106,6 +106,7 @@ import me.kavishdevar.librepods.presentation.overlays.IslandWindow
 import me.kavishdevar.librepods.presentation.overlays.PopupWindow
 import me.kavishdevar.librepods.presentation.widgets.BatteryWidget
 import me.kavishdevar.librepods.presentation.widgets.NoiseControlWidget
+import me.kavishdevar.librepods.utils.AssistantConversation
 import me.kavishdevar.librepods.utils.GestureDetector
 import me.kavishdevar.librepods.utils.HeadTracking
 import me.kavishdevar.librepods.utils.MediaController
@@ -234,6 +235,20 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     private var handleIncomingCallOnceConnected = false
 
     lateinit var bleManager: BLEManager
+
+    private val assistantConversation by lazy {
+        AssistantConversation(
+            context = this,
+            canContinue = {
+                BluetoothConnectionManager.aacpSocket?.isConnected == true && !isInCall
+            },
+            onActiveChanged = {
+                // Undo a volume change by conversational awareness, it would hide the answer.
+                MediaController.stopSpeaking()
+                setupStemActions()
+            }
+        )
+    }
 
     companion object {
         init {
@@ -828,6 +843,8 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             isCustomAction(config.leftSinglePressAction, singlePressDefault) || isCustomAction(
                 config.rightSinglePressAction, singlePressDefault
             ) || (cameraActive && config.cameraAction == StemPressType.SINGLE_PRESS)
+                // Otherwise the AirPods send a pause, which looks like the end of an answer.
+                || assistantConversation.isActive
         val doublePressCustomized =
             isCustomAction(config.leftDoublePressAction, doublePressDefault) || isCustomAction(
                 config.rightDoublePressAction, doublePressDefault
@@ -913,7 +930,11 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 })
 
                 if (conversationAwarenessNotification.status == 1.toByte() || conversationAwarenessNotification.status == 2.toByte()) {
-                    MediaController.startSpeaking()
+                    if (assistantConversation.isActive) {
+                        assistantConversation.onWearerSpeaking()
+                    } else {
+                        MediaController.startSpeaking()
+                    }
                 } else if (conversationAwarenessNotification.status == 6.toByte() ||conversationAwarenessNotification.status == 8.toByte() || conversationAwarenessNotification.status == 9.toByte()) {
                     MediaController.stopSpeaking()
                 }
@@ -1104,7 +1125,17 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 } else {
                     val action = getActionFor(bud, stemPressType)
                     Log.d("AirPodsParser", "$bud $stemPressType action: $action")
-                    action?.let { executeStemAction(it) }
+                    if (assistantConversation.isActive
+                        && (stemPressType == StemPressType.SINGLE_PRESS || stemPressType == StemPressType.LONG_PRESS)
+                    ) {
+                        if (getActionFor(bud, StemPressType.LONG_PRESS) == StemAction.DIGITAL_ASSISTANT) {
+                            assistantConversation.listen()
+                        } else {
+                            assistantConversation.close()
+                        }
+                    } else {
+                        action?.let { executeStemAction(it) }
+                    }
                 }
             }
 
@@ -1208,17 +1239,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             StemAction.PREVIOUS_TRACK -> MediaController.sendPreviousTrack()
             StemAction.NEXT_TRACK -> MediaController.sendNextTrack()
             StemAction.DIGITAL_ASSISTANT -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val intent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(intent)
-                } else {
-                    Log.w(
-                        "AirPodsParser",
-                        "Digital Assistant action is not supported on this Android version."
-                    )
-                }
+                assistantConversation.listen()
             }
 
             StemAction.CYCLE_NOISE_CONTROL_MODES -> {
@@ -3104,6 +3125,7 @@ class AirPodsService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     override fun onDestroy() {
         clearPacketLogs()
         Log.d(TAG, "Service stopped is being destroyed for some reason!")
+        assistantConversation.stop()
 
         sharedPreferences.unregisterOnSharedPreferenceChangeListener(this)
 

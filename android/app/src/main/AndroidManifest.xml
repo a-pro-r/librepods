@@ -106,6 +106,16 @@
             android:taskAffinity=""
              />
 
+        <activity
+            android:name=".AssistantActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:turnScreenOn="true" />
+
         <service
             android:name=".services.AirPodsService"
             android:enabled="true"
