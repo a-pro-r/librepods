@@ -268,6 +268,8 @@ class AirPodsViewModel(
     }
 
     override fun onCleared() {
+        // The screen can close before the service has connected and init has run.
+        if (!isReady) return
         listeners.forEach { (id, listener) ->
             controlRepo.remove(id, listener)
         }
